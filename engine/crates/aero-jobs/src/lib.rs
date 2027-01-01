@@ -2,15 +2,17 @@
 //!
 //! The order in which pieces run changes from run to run, so a piece must write only its own part of the output.
 //! Then the result is the same with any number of threads.
+mod bed;
 mod cut;
 mod early;
 pub use cut::{Cut, Times};
 pub use early::Early;
 
+use bed::Bed;
 use std::cell::UnsafeCell;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 
 type Work<'a> = &'a (dyn Fn(Range<usize>) + Sync);
@@ -23,22 +25,22 @@ struct Loop {
 }
 
 struct Shared {
-    /// Goes up by one when a loop starts. Workers sleep on it.
-    turn: Mutex<usize>,
-    wake: Condvar,
-    /// The same number, to spin on before sleeping.
+    /// Goes up by one when a loop starts.
     started: AtomicUsize,
-    /// Written only between loops, while no worker reads it.
+    /// How many workers are in the loop, and `OPEN` as long as more may come in.
+    inside: AtomicUsize,
+    /// Written only while nobody is inside.
     current: UnsafeCell<Option<Loop>>,
     next: AtomicUsize,
-    /// How many workers haven't finished this turn.
-    busy: AtomicUsize,
+    beds: Vec<Bed>,
+    /// Where the caller sleeps until the last worker has left.
+    caller: Bed,
     stop: AtomicBool,
     /// A worker's piece panicked, so that worker is gone.
     failed: AtomicBool,
 }
 
-// Sound because `current` is written only while `busy` is 0, and published by `started`.
+// Sound because `current` is written only while `inside` is 0, and read only by who is inside.
 unsafe impl Sync for Shared {}
 unsafe impl Send for Shared {}
 
@@ -50,24 +52,25 @@ pub struct Pool {
 }
 
 const SPINS: usize = 2_000;
+const OPEN: usize = 1 << (usize::BITS - 1);
 
 impl Pool {
     /// `threads` counts the caller, so 1 runs everything in place.
     pub fn new(threads: usize) -> Self {
         let shared = Arc::new(Shared {
-            turn: Mutex::new(0),
-            wake: Condvar::new(),
             started: AtomicUsize::new(0),
+            inside: AtomicUsize::new(0),
             current: UnsafeCell::new(None),
             next: AtomicUsize::new(0),
-            busy: AtomicUsize::new(0),
+            beds: (1..threads).map(|_| Bed::new()).collect(),
+            caller: Bed::new(),
             stop: AtomicBool::new(false),
             failed: AtomicBool::new(false),
         });
         let mut workers = Vec::new();
-        for _ in 1..threads {
+        for number in 1..threads {
             let shared = shared.clone();
-            workers.push(std::thread::spawn(move || worker(&shared)));
+            workers.push(std::thread::spawn(move || worker(&shared, number - 1)));
         }
         Self { shared, workers, running: AtomicBool::new(false) }
     }
@@ -101,19 +104,17 @@ impl Pool {
             return;
         }
         let shared = &*self.shared;
-        // Sound because this function doesn't end before every worker has finished with it, by a panic neither: that is
-        // what `Turn` is for. Nothing between here and there can panic.
+        // Sound because this function doesn't end before every worker that came has finished with it, by a panic neither:
+        // that is what `Turn` is for. Nothing between here and there can panic.
         let work: Work<'static> = unsafe { std::mem::transmute(work) };
         let all = Loop { work, count, grain };
         unsafe { *shared.current.get() = Some(all) };
         shared.next.store(0, Ordering::Relaxed);
-        shared.busy.store(self.workers.len(), Ordering::Release);
-        {
-            let mut turn = locked(&shared.turn);
-            *turn = turn.wrapping_add(1);
-            shared.started.store(*turn, Ordering::Release);
-        }
-        shared.wake.notify_all();
+        shared.inside.store(OPEN, Ordering::Release);
+        shared.started.fetch_add(1, Ordering::SeqCst);
+        // No more than there are pieces for.
+        let wanted = count.div_ceil(grain) - 1;
+        shared.beds.iter().take(wanted).for_each(Bed::wake);
         let turn = Turn(self);
         pieces(shared, all);
         drop(turn);
@@ -135,27 +136,29 @@ impl Pool {
 impl Drop for Pool {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Release);
-        {
-            let mut turn = locked(&self.shared.turn);
-            *turn = turn.wrapping_add(1);
-            self.shared.started.store(*turn, Ordering::Release);
-        }
-        self.shared.wake.notify_all();
+        self.shared.started.fetch_add(1, Ordering::SeqCst);
+        self.shared.beds.iter().for_each(Bed::wake);
         for worker in self.workers.drain(..) {
             let _ = worker.join();
         }
     }
 }
 
-/// A loop that is running. It ends when every worker is done with it.
+/// A loop that is running. It ends when every worker that came in has left. One that other programs keep from its core and
+/// that comes too late finds the door closed: nobody waits for it, or each loop would take as long as the slowest thread
+/// needs to wake up, which is milliseconds beside a program that records the screen.
 struct Turn<'a>(&'a Pool);
 
 impl Drop for Turn<'_> {
     fn drop(&mut self) {
+        let shared = &*self.0.shared;
+        let mut left = shared.inside.fetch_and(!OPEN, Ordering::AcqRel) & !OPEN;
         let mut spins = 0;
-        while self.0.shared.busy.load(Ordering::Acquire) != 0 {
+        while left != 0 {
             spins += 1;
-            if spins < SPINS { std::hint::spin_loop() } else { std::thread::yield_now() }
+            // Whoever still has a piece may need this core for it.
+            if spins < SPINS { std::hint::spin_loop() } else { shared.caller.sleep() }
+            left = shared.inside.load(Ordering::Acquire);
         }
         self.0.running.store(false, Ordering::Release);
     }
@@ -164,18 +167,30 @@ impl Drop for Turn<'_> {
 /// A worker's part in a loop. It ends even if the work panics, or the loop would wait forever.
 struct Part<'a>(&'a Shared);
 
+impl<'a> Part<'a> {
+    /// `None` if the loop is over already.
+    fn enter(shared: &'a Shared) -> Option<Part<'a>> {
+        let mut now = shared.inside.load(Ordering::Relaxed);
+        while now & OPEN != 0 {
+            match shared.inside.compare_exchange_weak(now, now + 1, Ordering::Acquire, Ordering::Relaxed) {
+                Ok(_) => return Some(Part(shared)),
+                Err(new) => now = new,
+            }
+        }
+        None
+    }
+}
+
 impl Drop for Part<'_> {
     fn drop(&mut self) {
         if std::thread::panicking() {
             self.0.failed.store(true, Ordering::Release);
         }
-        self.0.busy.fetch_sub(1, Ordering::Release);
+        // The last one out, after the door was closed.
+        if self.0.inside.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.0.caller.wake();
+        }
     }
-}
-
-/// The number is right even if somebody panicked while holding it.
-fn locked(turn: &Mutex<usize>) -> std::sync::MutexGuard<'_, usize> {
-    turn.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 struct Pointer<T>(*mut T);
@@ -198,30 +213,23 @@ fn pieces(shared: &Shared, all: Loop) {
     }
 }
 
-fn worker(shared: &Shared) {
+fn worker(shared: &Shared, number: usize) {
     let mut seen = 0;
     loop {
         let mut spins = 0;
-        while shared.started.load(Ordering::Acquire) == seen && spins < SPINS {
+        while shared.started.load(Ordering::SeqCst) == seen {
             spins += 1;
-            std::hint::spin_loop();
+            if spins < SPINS { std::hint::spin_loop() } else { shared.beds[number].sleep() }
         }
-        if shared.started.load(Ordering::Acquire) == seen {
-            let mut turn = locked(&shared.turn);
-            while *turn == seen {
-                turn = shared.wake.wait(turn).unwrap();
-            }
-        }
-        seen = shared.started.load(Ordering::Acquire);
+        // Before the look at the door, so that a loop that starts meanwhile isn't missed.
+        seen = shared.started.load(Ordering::SeqCst);
         if shared.stop.load(Ordering::Acquire) {
             return;
         }
-        let part = Part(shared);
-        // Sound because the caller wrote this before `started`, and waits for `busy` before it writes again.
-        if let Some(all) = unsafe { *shared.current.get() } {
+        // Sound because nobody writes it while somebody is inside.
+        if let Some((all, _part)) = Part::enter(shared).and_then(|part| unsafe { *shared.current.get() }.map(|all| (all, part))) {
             pieces(shared, all);
         }
-        drop(part);
     }
 }
 
@@ -274,6 +282,25 @@ mod tests {
         });
         assert_eq!(total.load(Ordering::Relaxed), 50_000);
         Pool::new(1).run(3, 2, &|r| assert!(r.len() <= 2));
+    }
+
+    /// A worker that other programs keep from its core: here it never gets to the loop at all.
+    #[test]
+    fn nobody_waits_for_who_does_not_come() {
+        let mut pool = Pool::new(3);
+        let real = std::mem::take(&mut pool.workers);
+        pool.shared.stop.store(true, Ordering::Release);
+        pool.shared.started.fetch_add(1, Ordering::SeqCst);
+        pool.shared.beds.iter().for_each(Bed::wake);
+        real.into_iter().for_each(|w| w.join().unwrap());
+        pool.workers.push(std::thread::spawn(|| ()));
+        let started = std::time::Instant::now();
+        for _ in 0..200 {
+            let mut hits = vec![0u8; 100];
+            pool.slices(&mut hits, 3, |_, some| some.iter_mut().for_each(|h| *h += 1));
+            assert!(hits.iter().all(|h| *h == 1));
+        }
+        assert!(started.elapsed().as_millis() < 500);
     }
 
     /// Only where a panic can be caught.

@@ -90,6 +90,34 @@ impl Window {
         either!(&self.on, it => it.is_seen())
     }
 
+    /// Asks to hear when the next picture that goes to the window was shown. False if this desktop never says that, and
+    /// then the graphics card's driver has to keep the pace.
+    pub fn ask_beat(&mut self) -> bool {
+        match &mut self.on {
+            #[cfg(unix)]
+            On::Wayland(it) => it.ask_beat(),
+            On::Other(_) => false,
+        }
+    }
+
+    /// Waits for what `ask_beat` asked, but not longer than to this moment. Keys and mouse that come meanwhile aren't lost.
+    pub fn rest(&mut self, end: std::time::Instant) {
+        match &mut self.on {
+            #[cfg(unix)]
+            On::Wayland(it) => it.rest(end),
+            On::Other(_) => {}
+        }
+    }
+
+    /// Pictures in a second that the screen shows, or 0 if nobody knows.
+    pub fn refresh(&self) -> f32 {
+        match &self.on {
+            #[cfg(unix)]
+            On::Wayland(it) => it.refresh(),
+            On::Other(_) => 0.0,
+        }
+    }
+
     pub fn pixels(&self) -> [u32; 2] {
         either!(&self.on, it => it.pixels())
     }

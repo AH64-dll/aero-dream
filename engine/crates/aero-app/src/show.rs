@@ -1,4 +1,5 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
+use crate::flow::Flow;
 use crate::pixels::Pixels;
 use crate::{Result, Setup};
 use aero_codec::{encode_png, PngColor};
@@ -22,8 +23,8 @@ pub struct Show {
     pub(crate) pixels: Pixels,
     last_settings: Option<(u32, u32, u32)>,
     last_tick: u64,
-    /// For the log: that it went down a step.
-    pub(crate) left_out: Option<String>,
+    /// For the log: that it went down a step, or keeps the pace in another way.
+    pub(crate) said: Option<String>,
     /// What the command line allows of the picture's width and height.
     most: f32,
     pub(crate) size: [u32; 2],
@@ -39,6 +40,13 @@ pub struct Show {
     draw_cost: f32,
     /// Milliseconds that the last picture slept until the GPU or the screen was ready.
     pub waited: f32,
+    flow: Flow,
+    /// When the last picture was handed over.
+    shown: Option<Instant>,
+    /// When the last picture began.
+    started: Instant,
+    /// Milliseconds that `rest` took before the last picture.
+    pub(crate) rested: f32,
 }
 
 /// Agents rarely need more to know what is where, and it is drawn in a millisecond.
@@ -108,7 +116,7 @@ impl Show {
             most: setup.scale,
             last_settings: None,
             last_tick: 0,
-            left_out: None,
+            said: None,
             size,
             shots: 0,
             review_base: std::env::var_os("AERO_REVIEW_BASE").map(Into::into),
@@ -120,6 +128,10 @@ impl Show {
             scene_cost: 0.0,
             draw_cost: 0.0,
             waited: 0.0,
+            flow: Flow::default(),
+            shown: None,
+            started: Instant::now(),
+            rested: 0.0,
         })
     }
 
@@ -179,6 +191,30 @@ impl Show {
         }
     }
 
+    /// Until the screen is ready for another picture, if the driver doesn't wait for it. Gives the milliseconds that it took.
+    pub(crate) fn rest(&mut self) -> f32 {
+        let began = Instant::now();
+        self.rested = 0.0;
+        if let Some(window) = self.window.as_mut().filter(|w| self.flow.is_own && w.is_seen()) {
+            window.rest(self.started + Duration::from_secs_f32(1.0 / window.refresh().max(30.0)));
+            self.rested = began.elapsed().as_secs_f32() * 1e3;
+        }
+        self.started = Instant::now();
+        self.rested
+    }
+
+    /// After a picture: whether the driver holds them back for no reason.
+    fn follow_pace(&mut self) {
+        let gap = self.shown.replace(Instant::now()).map_or(0.0, |last| last.elapsed().as_secs_f32() * 1e3);
+        let (Some(window), Some(screen)) = (&mut self.window, &mut self.screen) else { return };
+        let work = (gap - self.waited).max(self.gpu.timings().total);
+        // Only where the desktop tells when it is ready. Elsewhere pictures would come without end.
+        if screen.vsync && self.flow.next(gap, work, window.refresh()) && window.ask_beat() {
+            screen.set_vsync(false);
+            self.said = Some(self.flow.words(window.refresh()));
+        }
+    }
+
     pub fn resize(&mut self) -> Result<()> {
         let Some(window) = &self.window else { return Ok(()) };
         let size = window.pixels();
@@ -221,7 +257,7 @@ impl Show {
         }
         (self.last_settings, self.last_tick) = (settings.0, world.tick);
         if self.pixels.less > self.renderer.less {
-            self.left_out = Some(format!("graphics: too slow with the fewest pixels, so it goes down a step ({} of 2). A chosen graphics.level stays as it is", self.pixels.less));
+            self.said = Some(format!("graphics: too slow with the fewest pixels, so it goes down a step ({} of 2). A chosen graphics.level stays as it is", self.pixels.less));
         }
         self.renderer.less = self.pixels.less;
         self.targets.set_scale(self.pixels.scale);
@@ -245,10 +281,16 @@ impl Show {
         let asleep = Instant::now();
         match &mut self.screen {
             // A desktop may let a picture wait until somebody can see the window again.
-            Some(screen) if self.window.as_ref().is_none_or(|w| w.is_seen()) => c.present(&self.targets.output, screen)?,
+            Some(screen) if self.window.as_ref().is_none_or(|w| w.is_seen()) => {
+                if let Some(window) = self.window.as_mut().filter(|_| self.flow.is_own) {
+                    window.ask_beat();
+                }
+                c.present(&self.targets.output, screen)?
+            }
             _ => c.submit()?,
         }
         self.waited += asleep.elapsed().as_secs_f32() * 1e3;
+        self.follow_pace();
         let sights = if sync { self.sights.latest(&self.gpu, &self.scene)? } else { sights };
         let own = self.player_in_view(world, &eye);
         Ok(sights.iter().filter_map(|s| seen(world, s, own)).collect())
@@ -390,8 +432,8 @@ impl Show {
 
     /// A line for the log if shaders have changed.
     pub fn refresh(&mut self) -> Option<String> {
-        if let Some(left_out) = self.left_out.take() {
-            return Some(left_out);
+        if let Some(said) = self.said.take() {
+            return Some(said);
         }
         // Each trouble once, and again if it comes back later.
         self.reported.retain(|r| self.renderer.troubles.contains(r));

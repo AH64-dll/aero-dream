@@ -190,6 +190,8 @@ impl Running {
                     break;
                 }
             }
+            // First, so that what comes after knows the newest of keys and mouse.
+            let rested = self.show.rest();
             let seconds = last.elapsed().as_secs_f32();
             last = Instant::now();
             let mut is_pressed = false;
@@ -219,7 +221,7 @@ impl Running {
             if let Some(window) = &mut self.show.window {
                 self.hands.feel(window, self.show.scene.look.shake);
             }
-            turns.part("window", 0.0);
+            turns.part("window", rested);
             if let Some(server) = &mut self.server {
                 server.work(&mut self.game);
             }
@@ -275,6 +277,7 @@ impl Running {
                 self.show.paint_ui(&self.ui);
                 self.game.seen = self.show.draw(&self.game.world, part, seconds, self.game.is_played(), false)?;
                 turns.part("picture", self.show.waited);
+                turns.shown(self.show.waited + self.show.rested);
                 if is_pressed {
                     turns.answered(last);
                 }
