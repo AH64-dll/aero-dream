@@ -229,6 +229,11 @@ fn consider(it: &InstanceTable, physical: *mut c_void, prefer: Prefer) -> std::r
     Ok(Candidate { physical, name, family, rays, is_fast, is_processor, mesh_shader, tick: p.limits.timestamp_period, score })
 }
 
+/// Whether the computer has Vulkan at all, else what it needs. Quick, and takes nothing from the card.
+pub fn has_vulkan() -> Result<()> {
+    loader().map(drop)
+}
+
 /// Whether there is a card that can draw a game, else what to do about it. Slow, so ask when something went wrong.
 pub fn is_there() -> Result<()> {
     Gpu::new(&Options::default()).map(drop)

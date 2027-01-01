@@ -23,7 +23,7 @@ mod timing;
 pub mod vk;
 
 pub use commands::{Commands, Pass, Target};
-pub use device::{is_there, Gpu, Options, Prefer};
+pub use device::{has_vulkan, is_there, Gpu, Options, Prefer};
 pub use load::NEEDS;
 pub use pipeline::{Compiler, ComputeDesc, Cull, Pipeline, RasterDesc, Shader, Stage};
 pub use rays::{Build, Geometry, Instance, Structure};

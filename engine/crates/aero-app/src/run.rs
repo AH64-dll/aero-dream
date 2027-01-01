@@ -185,6 +185,10 @@ impl Running {
         let (world, drawing) = (began.elapsed(), Instant::now());
         // Without a window nobody may ever want a picture. Who checks shaders or measures does.
         let is_later = setup.hidden && setup.benchmark.is_none() && !setup.validate && server.is_some();
+        // But what will never show a picture says so at once.
+        if is_later {
+            aero_gpu::has_vulkan()?;
+        }
         let show = if is_later { None } else { Some(Show::open(setup, library.clone())?) };
         if setup.live {
             // For `open`, which tells where its time went.
