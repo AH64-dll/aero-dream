@@ -50,6 +50,11 @@ fn name(input: &str) -> Option<String> {
     (short.chars().count() == 1 && short != "/" || is_function).then(|| short.to_uppercase())
 }
 
+/// Whether this is a key of the keyboard, and not a button of a pad or a mouse.
+pub(crate) fn is_key(input: &str) -> bool {
+    !input.starts_with("pad_") && !input.starts_with("mouse_") && !input.starts_with("wheel_") && name(input).is_some()
+}
+
 /// The label of a button that waits for a key. What isn't made of inputs stays as it is, and so does a `Jump: ` before them.
 pub(crate) fn readable(label: &str) -> String {
     let (before, inputs) = label.rfind(": ").map_or(("", label), |at| label.split_at(at + 2));
@@ -59,7 +64,7 @@ pub(crate) fn readable(label: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::readable;
+    use super::{is_key, readable};
 
     #[test]
     fn inputs_are_called_as_people_do() {
@@ -70,5 +75,6 @@ mod tests {
         for same in ["Left Shift / L3", "E / X", "Press me", "", "Jump: "] {
             assert_eq!(readable(same), same);
         }
+        assert!(is_key("down") && is_key("f5") && !is_key("pad_south") && !is_key("play"));
     }
 }

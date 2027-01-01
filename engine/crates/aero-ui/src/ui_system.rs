@@ -663,7 +663,9 @@ impl System for UiSystem {
                 } else if self.press(&rest) {
                     Ok(Said::Words(format!("pressed {rest}")))
                 } else {
-                    Err(format!("no button called '{rest}'"))
+                    let key = rest.trim().to_ascii_lowercase();
+                    let way = if crate::key_names::is_key(&key) { format!(". For a key: input key_{key}") } else { String::new() };
+                    Err(format!("no button called '{rest}'{way}"))
                 }
             }
             "screen" | "show" => {
